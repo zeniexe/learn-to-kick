@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Learn to kick</title>
+<meta name="description" content="A body with real weight teaches itself to kick while you watch.">
+<link rel="icon" href="data:,">
+<style>
+html{color-scheme:dark}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eaf4f8;font:400 17px/1.4 "Segoe UI",system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#top{position:fixed;left:28px;top:24px;pointer-events:none}
+h1{margin:0;font-size:clamp(30px,4vw,56px);font-weight:600;letter-spacing:-.02em;line-height:1.05}
+#say{margin:6px 0 0;color:#a9c0cb;font-variant-numeric:tabular-nums}
+#bar{position:fixed;left:28px;right:28px;bottom:24px;display:flex;flex-wrap:wrap;gap:10px}
+button,select{min-height:46px;padding:0 18px;border:0;border-radius:4px;background:#12202a;color:#eaf4f8;font:600 16px/1 "Segoe UI",system-ui,sans-serif;cursor:pointer}
+button:hover,select:hover{background:#1c3140}
+#go{background:#bfe3f3;color:#04121a}
+#go:hover{background:#fff}
+:focus-visible{outline:2px solid #ffb05c;outline-offset:3px}
+</style>
+</head>
+<body>
+<canvas aria-label="A figure made of light, practicing a move"></canvas>
+<div id="top"><h1></h1><p id="say" role="status"></p></div>
+<div id="bar">
+  <button id="go" type="button">Learn it from nothing</button>
+  <button id="old" type="button">Show the trained one</button>
+  <button id="shove" type="button">Shove it</button>
+  <select aria-label="Which move"></select>
+</div>
+<script src="body.js"></script>
+<script src="learn.js"></script>
+<script src="tricks.js"></script>
+<script type="module">
+const { MOVES, Learner, Try } = Gym, S = GymBody, $ = (q) => document.querySelector(q);
+const SHOW = ['kick', 'teep', 'knee', 'flyknee', 'jabcross', 'uppercut', 'flip', 'flip2', 'flip3', 'walk', 'run'];
+const trained = await (await fetch('trained.json')).json();
+const cv = $('canvas'), g = cv.getContext('2d'), pick = $('select'), num = (n) => n.toLocaleString('en-US');
+pick.innerHTML = SHOW.map((k) => `<option value="${k}">${MOVES[k].name}</option>`).join('');
+
+let k = 'kick', L = new Learner(k), falls = 0, mode = 'new', team = [], busy = false;
+let t = null, hold = 0, trail = [], ghosts = [], seed = 3, hit = 0, camX = 0;
+
+// ---------------------------------------------------------------- learning, on other processor cores so the picture stays smooth
+const crew = Math.max(1, Math.min(6, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+const ask = (w, m) => new Promise((ok, no) => { w.onmessage = (e) => ok(e.data); w.onerror = no; w.postMessage(m) });
+async function learn() {
+  busy = true;
+  mode = 'new';
+  if (!team.length) team = Array.from({ length: crew }, () => new Worker('work.js'));
+  $('#go').textContent = 'Stop learning';
+  const me = L;
+  try {
+    while (busy && me === L) {
+      const d = me.ask(me.gen + 1), nu = me.noise(), out = [];
+      const R = await Promise.all(team.map((w, i) => ask(w, { k, W: [...me.W], d: d.filter((_, j) => j % crew === i), nu, seed: me.gen, level: me.level })));
+      if (me !== L) return;
+      R.forEach((r, i) => { r.R.forEach((x, j) => { out[i + j * crew] = x }); falls += r.falls });
+      me.tell(d, out);
+      if (me.gen % 8 === 0) me.check(4);
+      words();
+    }
+  } catch { $('#say').textContent = 'The workers stopped. Reload the page to try again.' }
+  if (me === L) { busy = false; $('#go').textContent = L.tries ? 'Keep learning' : 'Learn it from nothing' }
+}
+function words() {
+  $('h1').textContent = MOVES[k].name;
+  $('#say').textContent = mode === 'old' ? `${num(trained[k].tries)} tries. It fell ${num(trained[k].falls)} times on the way.`
+    : L.tries ? `${num(L.tries)} tries. It fell ${num(falls)} times.` : 'It has never tried this before.';
+}
+
+// ---------------------------------------------------------------- one try after another, always with what it knows right now
+function fresh() {
+  const W = mode === 'old' ? Float64Array.from(trained[k].W) : L.W.slice();
+  t = new Try(k, W, { seed: seed++, level: 0, push: L.tries > 0 || mode === 'old' });
+  trail = [];
+  hold = 0;
+  hit = 0;
+}
+function reset() {
+  busy = false;
+  L = new Learner(k);
+  falls = 0;
+  ghosts = [];
+  seed = 3;
+  camX = 0;
+  $('#go').textContent = 'Learn it from nothing';
+  words();
+  fresh();
+}
+
+// ---------------------------------------------------------------- the picture
+const LIMBS = [['L', [[5, 0, 0], [6, 0, 0], [7, 0, 0], [7, 0.17, -0.06]]], ['L', [[10, 0, 0], [11, 0, 0], [11, 0, -0.32]]], ['M', [[0, 0, -0.05], [1, 0, 0], [1, 0, 0.44]]], ['R', [[2, 0, 0], [3, 0, 0], [4, 0, 0], [4, 0.17, -0.06]]], ['R', [[8, 0, 0], [9, 0, 0], [9, 0, -0.32]]]];
+const chains = LIMBS.map(([side, P]) => [side, P.map((p) => S.chain(...p))]), HEAD = S.chain(1, 0.02, 0.6);
+// where every line of the body is, in meters. Turning around shows as the body getting narrow and coming out the other side
+function pose() {
+  const b = t.b;
+  b.trig();
+  const c = Math.cos(t.yw || 0), x0 = b.q[0], f = (ch) => { const p = b.pt(ch); return [x0 + (p[0] - x0) * c, p[1]] };
+  return { x: x0, head: f(HEAD), limbs: chains.map(([s, C]) => [s, C.map(f)]) };
+}
+let w = 0, h = 0, u = 1;
+function size() {
+  const r = Math.min(2, devicePixelRatio);
+  w = innerWidth; h = innerHeight;
+  cv.width = w * r; cv.height = h * r;
+  g.setTransform(r, 0, 0, r, 0, 0);
+  u = Math.min(h / 3.5, w / 3);
+}
+addEventListener('resize', size);
+size();
+const X = (x) => w * 0.5 + (x - camX) * u, Y = (y) => h * 0.8 - y * u;
+const line = (P, width, color) => { g.beginPath(); P.forEach((p, i) => (i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1])))); g.lineWidth = width; g.strokeStyle = color; g.stroke() };
+function figure(p, a, still) {
+  for (const [s, P] of p.limbs) {
+    const c = s === 'L' ? '86,150,190' : '206,236,250';
+    if (!still) line(P, u * (s === 'M' ? 0.2 : 0.11), `rgba(${c},${0.1 * a})`);
+    line(P, u * (s === 'M' ? 0.075 : 0.045), `rgba(${c},${(still ? 0.5 : 0.3) * a})`);
+    if (!still) line(P, 2, `rgba(${c},${a})`);
+  }
+  g.beginPath();
+  g.arc(X(p.head[0]), Y(p.head[1]), u * 0.115, 0, 7);
+  g.fillStyle = `rgba(206,236,250,${0.14 * a})`;
+  g.fill();
+  if (!still) { g.lineWidth = 2; g.strokeStyle = `rgba(206,236,250,${a})`; g.stroke() }
+}
+function draw() {
+  g.globalCompositeOperation = 'source-over';
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = 'lighter';
+  g.lineCap = g.lineJoin = 'round';
+  // the floor, with a mark every half meter so you can see it travel
+  g.lineWidth = 1;
+  for (let i = Math.floor((camX - w / u) * 2); i < (camX + w / u) * 2; i++) { const x = X(i / 2), far = Math.min(1, Math.abs(x - w / 2) / (w / 2)); g.strokeStyle = `rgba(120,170,195,${0.34 * (1 - far)})`; g.beginPath(); g.moveTo(x, Y(0)); g.lineTo(w / 2 + (x - w / 2) * 1.35, Y(-0.55)); g.stroke() }
+  const fl = g.createLinearGradient(0, 0, w, 0); fl.addColorStop(0, 'rgba(120,170,195,0)'); fl.addColorStop(0.5, 'rgba(160,205,226,.6)'); fl.addColorStop(1, 'rgba(120,170,195,0)');
+  g.strokeStyle = fl; g.beginPath(); g.moveTo(0, Y(0)); g.lineTo(w, Y(0)); g.stroke();
+  // how its last tries ended
+  ghosts.forEach((q, i) => figure(q, 0.1 + 0.05 * i, true));
+  const p = pose();
+  g.lineCap = 'butt';
+  for (let i = 1; i < trail.length; i++) line([trail[i - 1], trail[i]], 1 + (i / trail.length) * 5, `rgba(255,176,92,${(i / trail.length) ** 2 * 0.9})`);
+  g.lineCap = 'round';
+  const m = MOVES[k].hit;
+  if (m) { const x = X(m.x), y = Y(m.y); g.lineWidth = 2; g.strokeStyle = `rgba(255,176,92,${0.35 + hit * 0.65})`; g.beginPath(); g.arc(x, y, u * (0.09 + hit * 0.12), 0, 7); g.stroke(); if (hit > 0.02) { g.fillStyle = `rgba(255,176,92,${hit * 0.35})`; g.fill() } }
+  figure(p, 1, false);
+  // its score over time
+  const H = L.hist;
+  if (mode === 'new' && H.length > 1) { const x0 = w - Math.min(320, w * 0.4) - 28, W = Math.min(320, w * 0.4); g.beginPath(); H.forEach((o, i) => { const x = x0 + (i / (H.length - 1)) * W, y = 100 - o.s * 0.7; i ? g.lineTo(x, y) : g.moveTo(x, y) }); g.lineWidth = 2; g.strokeStyle = '#bfe3f3'; g.stroke() }
+}
+let last = 0, lag = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  lag = Math.min(0.1, lag + (now - last) / 1000);
+  last = now;
+  while (lag >= 1 / 60) {
+    lag -= 1 / 60;
+    hit *= 0.93;
+    if (t.done) {
+      if (++hold > (t.fell ? 34 : 22)) { if (t.fell) { ghosts.push(pose()); ghosts = ghosts.slice(-5) } else ghosts.shift(); fresh() }
+      // it went down: let it finish falling
+      else if (t.fell) for (let i = 0; i < 4; i++) t.b.step(1 / 240);
+      continue;
+    }
+    const was = t.best;
+    t.tick();
+    if (t.best > was && t.best > 0.35) hit = Math.min(1, t.best);
+    const tip = MOVES[k].hit?.tip || 'footR', q = t.b.tip(tip), c = Math.cos(t.yw || 0);
+    trail.push([t.b.q[0] + (q[0] - t.b.q[0]) * c, q[1]]);
+    trail = trail.slice(-26);
+    const goal = MOVES[k].kind === 'loop' ? t.b.q[0] : 0.3;
+    camX += (goal - camX) * (MOVES[k].kind === 'loop' ? 0.2 : 0.06);
+  }
+  draw();
+}
+
+$('#go').onclick = () => { if (busy) { busy = false; return } if (mode === 'old') { mode = 'new'; words(); fresh() } learn() };
+$('#old').onclick = () => { busy = false; mode = 'old'; ghosts = []; words(); fresh() };
+$('#shove').onclick = () => { if (!t.done) { t.px = (Math.random() < 0.5 ? -1 : 1) * 55; t.pend = 0.12 } };
+pick.onchange = () => { k = pick.value; mode = 'new'; reset() };
+document.addEventListener('visibilitychange', () => { if (document.hidden) busy = false });
+reset();
+requestAnimationFrame((n) => { last = n; frame(n) });
+window.dojo = { get L() { return L }, get t() { return t }, get falls() { return falls } };
+</script>
+</body>
+</html>

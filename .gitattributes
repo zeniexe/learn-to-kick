@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.glb binary
+*.task binary
+*.wasm binary
+*.opus binary
+*.bin binary
+*.webp binary

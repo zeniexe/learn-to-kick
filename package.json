@@ -1,0 +1,5 @@
+{
+  "name": "learn-to-kick",
+  "version": "1.0.0",
+  "scripts": { "start": "node serve.mjs", "test": "node test/learn.mjs", "train": "node train.mjs" }
+}
